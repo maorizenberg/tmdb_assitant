@@ -6,6 +6,7 @@ from pathlib import Path
 import httpx
 from dotenv import load_dotenv
 from rich.console import Console
+from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
 
@@ -14,6 +15,8 @@ from tmdb_assistant.intents import parse
 from tmdb_assistant import llm
 
 console = Console()
+
+LAST_LIST: dict = {}
 
 HELP_TEXT = """
 Ask questions about movies and TV shows. Examples:
@@ -70,22 +73,26 @@ def _overview(item: dict) -> str:
 
 
 def print_list(client: TMDBClient, items: list[dict], label: str) -> None:
+    LAST_LIST.update(items=list(items), label=label)
     if not items:
         console.print("[yellow]No results.[/yellow]")
         return
     table = Table(title=label, show_lines=True)
-    table.add_column("#", justify="right", style="cyan")
+    table.add_column("Rank", justify="right", style="cyan")
     table.add_column("Title", style="bold")
     table.add_column("Year")
     table.add_column("Rating")
+    table.add_column("Votes")
     table.add_column("Genre")
     for i, item in enumerate(items, 1):
         rating = item.get("vote_average") or 0
+        votes = item.get("vote_count") or 0
         table.add_row(
             str(i),
             _title(item),
             _year(item),
             f"{rating:.1f}/10",
+            f"{votes:,}",
             _genres_str(client, item),
         )
     console.print(table)
@@ -107,8 +114,8 @@ def print_details(client: TMDBClient, item: dict, kind: str) -> None:
 
 def _first(client: TMDBClient, query: str, media_type: str) -> dict | None:
     results = client.search(query, media_type)
-    if media_type != "multi":
-        results = [r for r in results if r.get("media_type") == media_type]
+    if media_type == "multi":
+        results = [r for r in results if r.get("media_type") in ("movie", "tv")]
     return results[0] if results else None
 
 
@@ -187,8 +194,8 @@ def handle(client: TMDBClient, intent) -> None:
 
     if action == "search":
         results = client.search(query, media)
-        if media != "multi":
-            results = [r for r in results if r.get("media_type") == media]
+        if media == "multi":
+            results = [r for r in results if r.get("media_type") in ("movie", "tv")]
         print_list(client, results[:10], f"Results for '{query}'")
         return
 
@@ -274,6 +281,10 @@ def handle(client: TMDBClient, intent) -> None:
         console.print(f"[bold]{_title(target)}[/bold] directed by {', '.join(directors)}")
         return
 
+    raw = intent.raw.lower()
+    if LAST_LIST and any(w in raw for w in ("vote", "rank", "their", "them", "list")):
+        print_list(client, LAST_LIST["items"], LAST_LIST["label"])
+        return
     console.print("[yellow]Not sure what you mean. Try:[/yellow]")
     console.print(HELP_TEXT)
 
@@ -282,9 +293,29 @@ def _handle_question(client: TMDBClient, question: str, all_genres: dict[str, in
     intent = None
     if llm.available():
         try:
-            intent = llm.parse_question(question, all_genres)
+            console.print("Parsing… ", end="")
+
+            def on_token(token: str) -> None:
+                console.print(escape(token), end="", soft_wrap=True)
+
+            intent = llm.parse_question(question, all_genres, on_token)
+            console.print()
+            if intent and intent.action != "unknown":
+                desc = escape(intent.query or intent.genre or "general")
+                console.print(
+                    f"[bold cyan]→ {intent.action}[/bold cyan] "
+                    f"({intent.media_type}, '{desc}')"
+                )
         except Exception as exc:
-            console.print(f"[dim]LLM parse failed ({exc}); falling back to keywords.[/dim]")
+            console.print()
+            msg = str(exc)
+            hint = ""
+            if "429" in msg or "rate" in msg.lower() or "quota" in msg.lower():
+                hint = " Free-tier budget or rate limit likely hit."
+            console.print(
+                f"[bold yellow]Warning: LLM parsing failed ({escape(msg)}); "
+                f"using basic keyword parser.{hint}[/bold yellow]"
+            )
     if intent is None:
         intent = parse(question, all_genres)
     try:

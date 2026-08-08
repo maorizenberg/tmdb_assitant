@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+from typing import Callable
 
 import httpx
 
@@ -11,10 +12,6 @@ OPENROUTER_BASE = "https://openrouter.ai/api/v1"
 OPENROUTER_KEY_ENV = "OPENROUTER_API_KEY"
 OPENROUTER_MODEL_ENV = "OPENROUTER_MODEL"
 DEFAULT_OPENROUTER_MODEL = "openai/gpt-oss-20b:free"
-
-ANTHROPIC_KEY_ENV = "ANTHROPIC_API_KEY"
-ANTHROPIC_MODEL_ENV = "ANTHROPIC_MODEL"
-DEFAULT_ANTHROPIC_MODEL = "claude-haiku-4-5"
 
 _ACTION_VALUES = tuple(ACTION_KEYS)
 
@@ -50,7 +47,7 @@ Rules:
 
 
 def available() -> bool:
-    return bool(os.environ.get(OPENROUTER_KEY_ENV) or os.environ.get(ANTHROPIC_KEY_ENV))
+    return bool(os.environ.get(OPENROUTER_KEY_ENV))
 
 
 def _clean_json(text: str) -> dict:
@@ -87,7 +84,12 @@ def _to_intent(data: dict, question: str, genres: dict[str, int]) -> Intent:
     )
 
 
-def _parse_openrouter(question: str, genres: dict[str, int], model: str) -> dict:
+def _parse_openrouter(
+    question: str,
+    genres: dict[str, int],
+    model: str,
+    on_token: Callable[[str], None] | None = None,
+) -> dict:
     headers = {
         "Authorization": f"Bearer {os.environ[OPENROUTER_KEY_ENV]}",
         "Content-Type": "application/json",
@@ -102,46 +104,59 @@ def _parse_openrouter(question: str, genres: dict[str, int], model: str) -> dict
             },
         ],
         "temperature": 0,
-        "max_tokens": 200,
+        "max_tokens": 1024,
+        "stream": True,
     }
-    resp = httpx.post(
+    content = ""
+    with httpx.stream(
+        "POST",
         f"{OPENROUTER_BASE}/chat/completions",
         headers=headers,
         json=body,
-        timeout=30.0,
-    )
-    resp.raise_for_status()
-    content = resp.json()["choices"][0]["message"]["content"]
+        timeout=60.0,
+    ) as resp:
+        resp.raise_for_status()
+        for line in resp.iter_lines():
+            if not line or not line.startswith("data: "):
+                continue
+            payload = line[6:]
+            if payload.strip() == "[DONE]":
+                break
+            try:
+                delta = json.loads(payload)["choices"][0]["delta"]
+            except (json.JSONDecodeError, KeyError, IndexError):
+                continue
+            token = delta.get("content") or ""
+            if not token:
+                continue
+            content += token
+            if on_token:
+                on_token(token)
+    if not content.strip():
+        raise ValueError("LLM returned empty response")
     return _clean_json(content)
 
 
-def _parse_anthropic(question: str, genres: dict[str, int], model: str) -> dict:
-    import anthropic
-
-    client = anthropic.Anthropic()
-    resp = client.messages.create(
-        model=model,
-        max_tokens=200,
-        system=SYSTEM_PROMPT,
-        messages=[
-            {
-                "role": "user",
-                "content": f"Recognized genres: {sorted(genres)}\nQuestion: {question}",
-            }
-        ],
-    )
-    text = "".join(b.text for b in resp.content if b.type == "text")
-    return _clean_json(text)
-
-
-def parse_question(question: str, genres: dict[str, int] | None = None) -> Intent | None:
+def parse_question(
+    question: str,
+    genres: dict[str, int] | None = None,
+    on_token: Callable[[str], None] | None = None,
+) -> Intent | None:
     genres = genres or {}
     if os.environ.get(OPENROUTER_KEY_ENV):
         model = os.environ.get(OPENROUTER_MODEL_ENV, DEFAULT_OPENROUTER_MODEL)
-        data = _parse_openrouter(question, genres, model)
-    elif os.environ.get(ANTHROPIC_KEY_ENV):
-        model = os.environ.get(ANTHROPIC_MODEL_ENV, DEFAULT_ANTHROPIC_MODEL)
-        data = _parse_anthropic(question, genres, model)
+        last: Exception | None = None
+        for attempt in range(2):
+            try:
+                data = _parse_openrouter(
+                    question, genres, model, on_token if attempt == 0 else None
+                )
+                break
+            except Exception as exc:
+                last = exc
+                if attempt == 0:
+                    continue
+                raise last
     else:
         return None
     return _to_intent(data, question, genres)
