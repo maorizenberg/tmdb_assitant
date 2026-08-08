@@ -1,0 +1,293 @@
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import httpx
+from dotenv import load_dotenv
+from rich.console import Console
+from rich.panel import Panel
+from rich.table import Table
+
+from tmdb_assistant.client import TMDBClient, TMDBError
+from tmdb_assistant.intents import parse
+
+console = Console()
+
+HELP_TEXT = """
+Ask questions about movies and TV shows. Examples:
+
+  recommend me a thriller movie
+  recommend me something like Inception
+  recommend me a tv show
+  what is Inception about
+  who directed The Godfather
+  rating of The Dark Knight
+  when was Breaking Bad released
+  search for Blade Runner
+  what is trending
+  popular sci-fi movies
+  help / quit
+"""
+
+
+def _title(item: dict) -> str:
+    return item.get("title") or item.get("name") or item.get("original_name") or "?"
+
+
+def _date(item: dict) -> str:
+    return item.get("release_date") or item.get("first_air_date") or "?"
+
+
+def _year(item: dict) -> str:
+    return _date(item)[:4]
+
+
+def _genres_str(client: TMDBClient, item: dict) -> str:
+    media_type = item.get("media_type", "movie")
+    ids = item.get("genre_ids") or []
+    if ids:
+        names = [
+            client.genre_name_for(media_type, gid)
+            for gid in ids
+            if client.genre_name_for(media_type, gid)
+        ]
+        return ", ".join(names)
+    names = [
+        g.get("name")
+        for g in item.get("genres", [])
+        if g.get("name")
+    ]
+    return ", ".join(names) or "?"
+
+
+def _overview(item: dict) -> str:
+    text = (item.get("overview") or "").strip()
+    if not text:
+        return "(no overview)"
+    return text[:240] + ("..." if len(text) > 240 else "")
+
+
+def print_list(client: TMDBClient, items: list[dict], label: str) -> None:
+    if not items:
+        console.print("[yellow]No results.[/yellow]")
+        return
+    table = Table(title=label, show_lines=True)
+    table.add_column("#", justify="right", style="cyan")
+    table.add_column("Title", style="bold")
+    table.add_column("Year")
+    table.add_column("Rating")
+    table.add_column("Genre")
+    for i, item in enumerate(items, 1):
+        rating = item.get("vote_average") or 0
+        table.add_row(
+            str(i),
+            _title(item),
+            _year(item),
+            f"{rating:.1f}/10",
+            _genres_str(client, item),
+        )
+    console.print(table)
+
+
+def print_details(client: TMDBClient, item: dict, kind: str) -> None:
+    title = _title(item)
+    console.print(
+        Panel.fit(
+            f"[bold]{title}[/bold] ({_year(item)})  -  "
+            f"[cyan]{_genres_str(client, item)}[/cyan]\n\n"
+            f"{_overview(item)}\n\n"
+            f"Rating: [bold yellow]{item.get('vote_average', 0):.1f}/10[/bold yellow]  "
+            f"Votes: {item.get('vote_count', 0)}",
+            title=kind.capitalize(),
+        )
+    )
+
+
+def _first(client: TMDBClient, query: str, media_type: str) -> dict | None:
+    results = client.search(query, media_type)
+    if media_type != "multi":
+        results = [r for r in results if r.get("media_type") == media_type]
+    return results[0] if results else None
+
+
+def handle(client: TMDBClient, intent) -> None:
+    action = intent.action
+    media = intent.media_type
+    query = intent.query
+
+    if action == "help":
+        console.print(HELP_TEXT)
+        return
+
+    if action == "similar":
+        target = _first(client, query, media)
+        if not target:
+            console.print(f"[yellow]No match for '{query}'.[/yellow]")
+            return
+        ttype = target.get("media_type", media if media != "multi" else "movie")
+        console.print(f"[cyan]'{_title(target)}' ({_year(target)})[/cyan]")
+        recs = client.recommendations(ttype, target["id"])
+        sims = client.similar(ttype, target["id"])
+        seen = {r["id"] for r in recs}
+        merged = recs + [s for s in sims if s["id"] not in seen]
+        print_list(client, merged[:10], "Because you liked it:")
+        return
+
+    if action == "recommend":
+        if intent.genre:
+            m = media if media != "multi" else "movie"
+            gid = client.genre_id_for(m, intent.genre)
+            if not gid:
+                console.print(f"[yellow]Unknown {m} genre '{intent.genre}'.[/yellow]")
+                return
+            items = client.discover(m, genre_id=gid)
+            print_list(client, items, f"Top {m}s: {intent.genre.capitalize()}")
+        elif query:
+            target = _first(client, query, media)
+            if not target:
+                console.print(f"[yellow]No match for '{query}'.[/yellow]")
+                return
+            ttype = target.get("media_type", media if media != "multi" else "movie")
+            console.print(f"[cyan]Since you like '{_title(target)}' ({_year(target)})[/cyan]")
+            recs = client.recommendations(ttype, target["id"])
+            sims = client.similar(ttype, target["id"])
+            seen = {r["id"] for r in recs}
+            merged = recs + [s for s in sims if s["id"] not in seen]
+            print_list(client, merged[:10], "Recommendations:")
+        else:
+            if media == "tv":
+                items = client.popular("tv")
+                print_list(client, items, "Popular TV shows right now")
+            elif media == "movie":
+                items = client.popular("movie")
+                print_list(client, items, "Popular movies right now")
+            else:
+                items = client.trending("all")
+                print_list(client, items, "Trending this week")
+        return
+
+    if action == "search":
+        results = client.search(query, media)
+        if media != "multi":
+            results = [r for r in results if r.get("media_type") == media]
+        print_list(client, results[:10], f"Results for '{query}'")
+        return
+
+    if action == "trending":
+        m = "all" if media == "multi" else media
+        print_list(client, client.trending(m), "Trending this week")
+        return
+
+    if action == "popular":
+        m = media if media != "multi" else "movie"
+        if intent.genre:
+            gid = client.genre_id_for(m, intent.genre)
+            if not gid:
+                console.print(f"[yellow]Unknown {m} genre '{intent.genre}'.[/yellow]")
+                return
+            items = client.discover(m, genre_id=gid)
+            print_list(client, items, f"Popular {m}s: {intent.genre.capitalize()}")
+            return
+        print_list(client, client.popular(m), f"Popular {m}s")
+        return
+
+    if action == "info":
+        target = _first(client, query, media)
+        if not target:
+            console.print(f"[yellow]No match for '{query}'.[/yellow]")
+            return
+        ttype = target.get("media_type", media if media != "multi" else "movie")
+        print_details(client, client.details(ttype, target["id"]), ttype)
+        return
+
+    if action == "release_date":
+        target = _first(client, query, media)
+        if not target:
+            console.print(f"[yellow]No match for '{query}'.[/yellow]")
+            return
+        console.print(f"[bold]{_title(target)}[/bold] came out [cyan]{_date(target)}[/cyan]")
+        return
+
+    if action == "rating":
+        target = _first(client, query, media)
+        if not target:
+            console.print(f"[yellow]No match for '{query}'.[/yellow]")
+            return
+        score = target.get("vote_average") or 0
+        console.print(
+            f"[bold]{_title(target)}[/bold] rating: [bold yellow]{score:.1f}/10[/bold yellow] "
+            f"({target.get('vote_count', 0)} votes)"
+        )
+        return
+
+    if action == "director":
+        target = _first(client, query, media)
+        if not target:
+            console.print(f"[yellow]No match for '{query}'.[/yellow]")
+            return
+        ttype = target.get("media_type", media if media != "multi" else "movie")
+        if ttype == "tv":
+            creators = (target.get("created_by") or [{}])
+            names = [c.get("name") for c in creators if c.get("name")]
+            console.print(
+                f"[bold]{_title(target)}[/bold] created by {', '.join(names) or 'unknown'}"
+            )
+            return
+        crew = client.crew(ttype, target["id"])
+        directors = [c["name"] for c in crew if c.get("job") == "Director"]
+        if not directors:
+            console.print(f"[yellow]No director found for '{_title(target)}'.[/yellow]")
+            return
+        console.print(f"[bold]{_title(target)}[/bold] directed by {', '.join(directors)}")
+        return
+
+    console.print("[yellow]Not sure what you mean. Try:[/yellow]")
+    console.print(HELP_TEXT)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = argv or sys.argv[1:]
+    load_dotenv(Path.cwd() / ".env")
+    try:
+        client = TMDBClient()
+    except TMDBError as exc:
+        console.print(f"[red]{exc}[/red]")
+        return 1
+
+    with client:
+        all_genres: dict[str, int] = {}
+        for m in ("movie", "tv"):
+            for gid, name in client.genre_names(m).items():
+                all_genres.setdefault(name.lower(), gid)
+
+        if args:
+            question = " ".join(args)
+            handle(client, parse(question, all_genres))
+            return 0
+
+        console.print(Panel.fit("TMDB Assistant", subtitle="type 'help' for examples, 'quit' to exit"))
+        while True:
+            try:
+                question = console.input("[bold green]> [/bold green]").strip()
+            except (EOFError, KeyboardInterrupt):
+                console.print()
+                break
+            if not question:
+                continue
+            if question.lower() in ("quit", "exit", "q"):
+                break
+            if question.lower() in ("help", "h", "?"):
+                console.print(HELP_TEXT)
+                continue
+            try:
+                handle(client, parse(question, all_genres))
+            except TMDBError as exc:
+                console.print(f"[red]{exc}[/red]")
+            except httpx.HTTPError as exc:
+                console.print(f"[red]Network error: {exc}[/red]")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
