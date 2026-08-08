@@ -12,6 +12,7 @@ ACTION_KEYWORDS = {
     "search": ("search", "find", "look up", "lookup"),
     "trending": ("trending", "hot right now", "what is hot"),
     "popular": ("popular", "most popular"),
+    "best": ("best", "top rated", "greatest", "must watch", "top "),
     "release_date": ("released", "release date", "when did", "when was", "came out"),
     "rating": ("rating", "score", "rated", "how good"),
     "director": ("directed", "director", "who made"),
@@ -140,7 +141,7 @@ def parse(question: str, genres: dict[str, int] | None = None) -> Intent:
                     if rest and any(w in rest for w in RECOMMEND_FALLBACK_WORDS):
                         rest = ""
                 intent.query = rest or ""
-            elif action == "popular":
+            elif action in ("popular", "best"):
                 genre = _genre_in(text, genres)
                 if genre:
                     intent.genre = genre

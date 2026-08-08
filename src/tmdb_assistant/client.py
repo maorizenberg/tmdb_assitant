@@ -98,10 +98,19 @@ class TMDBClient:
     def popular(self, media_type: str, limit: int = 10) -> list[dict]:
         return self._items(f"{media_type}/popular", {"page": 1})[:limit]
 
-    def discover(self, media_type: str, genre_id: int | None = None, limit: int = 10) -> list[dict]:
-        params: dict = {"sort_by": "popularity.desc", "page": 1}
+    def discover(
+        self,
+        media_type: str,
+        genre_id: int | None = None,
+        limit: int = 10,
+        sort_by: str = "popularity.desc",
+        min_vote_count: int | None = None,
+    ) -> list[dict]:
+        params: dict = {"sort_by": sort_by, "page": 1}
         if genre_id:
             params["with_genres"] = genre_id
+        if min_vote_count:
+            params["vote_count.gte"] = min_vote_count
         return self._items(f"discover/{media_type}", params)[:limit]
 
     def crew(self, media_type: str, item_id: int) -> list[dict]:

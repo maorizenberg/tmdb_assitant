@@ -174,6 +174,20 @@ def handle(client: TMDBClient, intent) -> None:
         print_list(client, results[:10], f"Results for '{query}'")
         return
 
+    if action == "best":
+        m = media if media != "multi" else "movie"
+        items = client.discover(
+            m,
+            genre_id=client.genre_id_for(m, intent.genre) if intent.genre else None,
+            sort_by="vote_average.desc",
+            min_vote_count=10000,
+        )
+        label = f"Best {m}s of all time"
+        if intent.genre:
+            label = f"Best {m}s: {intent.genre.capitalize()}"
+        print_list(client, items, label)
+        return
+
     if action == "trending":
         m = "all" if media == "multi" else media
         print_list(client, client.trending(m), "Trending this week")
