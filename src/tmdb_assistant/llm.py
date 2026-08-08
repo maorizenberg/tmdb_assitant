@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from typing import Callable
 
 import httpx
@@ -15,54 +16,70 @@ DEFAULT_OPENROUTER_MODEL = "openai/gpt-oss-20b:free"
 
 _ACTION_VALUES = tuple(ACTION_KEYS)
 
-SYSTEM_PROMPT = f"""You classify movie/TV questions into a fixed action set and extract structured fields.
-Reply with JSON only, no markdown. Schema:
-{{
-  "action": one of {_ACTION_VALUES},
-  "media_type": "movie" | "tv" | "multi",
-  "query": "search title or empty",
-  "genre": "genre name or null"
-}}
+TOOL_SCHEMA = {
+    "type": "function",
+    "function": {
+        "name": "classify_question",
+        "description": "Classify a movie/TV question into an action and extract structured fields.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": list(_ACTION_VALUES),
+                    "description": (
+                        "best: best/top/greatest lists (set year if named, e.g. 'best movies of 2026'). "
+                        "upcoming: coming/upcoming/releasing/release soon (set year, e.g. 'coming in 2026'). "
+                        "recommend: asks for recommendation; query=title to match, genre if named. "
+                        "similar: 'like X' / similar to X; query=title. "
+                        "search: explicit find/search; query=terms. "
+                        "trending: trending/hot now. "
+                        "popular: popularity lists; genre if named. "
+                        "info: what is X about; query=title. "
+                        "release_date: when was X released; query=title. "
+                        "rating: rating of X; query=title. "
+                        "director: who directed X; query=title. "
+                        "unknown: cannot map."
+                    ),
+                },
+                "media_type": {
+                    "type": "string",
+                    "enum": ["movie", "tv", "multi"],
+                    "description": "movie if movie/film words, tv if tv/show/series words, else multi.",
+                },
+                "query": {
+                    "type": "string",
+                    "description": (
+                        "Title or search terms. Empty string when none. "
+                        "Strip filler (the, a, me, please). Never include movie/show/series words."
+                    ),
+                },
+                "genre": {
+                    "type": "string",
+                    "description": "Exact TMDB genre name when the user names one, else empty string.",
+                },
+                "year": {
+                    "type": "integer",
+                    "description": "Calendar year if mentioned (e.g. 2026), else omit.",
+                },
+            },
+            "required": ["action"],
+        },
+    },
+}
 
-Rules:
-- action "recommend": question asks for a recommendation. Set query to the title the user
-  wants recommendations SIMILAR TO (e.g. "something like Inception" -> query "Inception").
-  Set genre if a genre is named (e.g. "recommend a comedy" -> genre "comedy", query "").
-  If no title and no genre (e.g. "recommend me something"), query "" and genre null.
-- action "similar": same as recommend-with-title, synonym.
-- action "best": "best", "top", "greatest" lists of all time.
-- action "popular": popularity lists; genre if named (e.g. "popular sci-fi movies" -> genre "sci-fi").
-- action "trending": what is trending/hot now.
-- action "search": explicit find/search. query = search terms, WITHOUT leading "for".
-- action "info": "what is X about", "tell me about X". query = the title.
-- action "release_date": "when was X released". query = title.
-- action "rating": "rating of X". query = title.
-- action "director": "who directed X". query = title.
-- action "unknown": cannot map to anything above.
-- media_type: "movie" if movie words (movie/film), "tv" if show words (tv/show/series),
-  else "multi" unless context is clear.
-- genre: exact TMDB genre name when the user names one, else null.
-- query: strip filler words ("the", "a", "me", "please"). Never include "movie"/"show"/"series" in query.
-- Always pick exactly one action. Never invent actions."""
+SYSTEM_PROMPT = """Classify movie/TV questions using the classify_question tool.
+- If the question says "coming"/"upcoming"/"releasing"/"release soon"/"coming out" (even combined
+  with "best", e.g. "best movies coming in 2026"), use action "upcoming" with the year.
+- Otherwise "best"/"top"/"greatest" -> action "best"; set year when a year is named.
+- query must be a title, never "the movie"/"the show" phrasing.
+- "recommend" with no title and no genre (e.g. "recommend me something") -> query empty, genre empty.
+- genre must be an exact TMDB genre name.
+- Always call the tool; never answer in prose."""
 
 
 def available() -> bool:
     return bool(os.environ.get(OPENROUTER_KEY_ENV))
-
-
-def _clean_json(text: str) -> dict:
-    text = text.strip()
-    if text.startswith("```"):
-        text = text.strip("`")
-        if text.startswith("json"):
-            text = text[4:].strip()
-    if text.startswith("```json"):
-        text = text[7:].strip().rstrip("`").strip()
-    start = text.find("{")
-    end = text.rfind("}")
-    if start != -1 and end > start:
-        text = text[start : end + 1]
-    return json.loads(text)
 
 
 def _to_intent(data: dict, question: str, genres: dict[str, int]) -> Intent:
@@ -75,13 +92,59 @@ def _to_intent(data: dict, question: str, genres: dict[str, int]) -> Intent:
     media_type = data.get("media_type", "multi")
     if media_type not in ("movie", "tv", "multi"):
         media_type = "multi"
+    year = data.get("year")
+    if not isinstance(year, int) or not re.search(r"\b(19|20)\d\d\b", question):
+        year = None
     return Intent(
         action=action,
         media_type=media_type,
         query=(data.get("query") or "").strip(),
         genre=genre,
+        year=year,
         raw=question,
     )
+
+
+def _aggregate_tool_arguments(
+    lines: httpx.Response,
+    on_token: Callable[[str], None] | None,
+) -> tuple[str, str]:
+    pieces: dict[int, str] = {}
+    content = ""
+    for line in lines.iter_lines():
+        if not line or not line.startswith("data: "):
+            continue
+        payload = line[6:]
+        if payload.strip() == "[DONE]":
+            break
+        try:
+            delta = json.loads(payload)["choices"][0]["delta"]
+        except (json.JSONDecodeError, KeyError, IndexError):
+            continue
+        text = delta.get("content")
+        if text:
+            content += text
+        for tool_call in delta.get("tool_calls") or []:
+            idx = tool_call.get("index", 0)
+            args = (tool_call.get("function") or {}).get("arguments") or ""
+            if args:
+                pieces[idx] = pieces.get(idx, "") + args
+                if on_token:
+                    on_token(args)
+    return pieces.get(0, ""), content
+
+
+def _clean_json(text: str) -> dict:
+    text = text.strip()
+    if text.startswith("```"):
+        text = text.strip("`")
+        if text.startswith("json"):
+            text = text[4:].strip()
+    start = text.find("{")
+    end = text.rfind("}")
+    if start != -1 and end > start:
+        text = text[start : end + 1]
+    return json.loads(text)
 
 
 def _parse_openrouter(
@@ -106,8 +169,9 @@ def _parse_openrouter(
         "temperature": 0,
         "max_tokens": 1024,
         "stream": True,
+        "tools": [TOOL_SCHEMA],
+        "tool_choice": "auto",
     }
-    content = ""
     with httpx.stream(
         "POST",
         f"{OPENROUTER_BASE}/chat/completions",
@@ -116,25 +180,12 @@ def _parse_openrouter(
         timeout=60.0,
     ) as resp:
         resp.raise_for_status()
-        for line in resp.iter_lines():
-            if not line or not line.startswith("data: "):
-                continue
-            payload = line[6:]
-            if payload.strip() == "[DONE]":
-                break
-            try:
-                delta = json.loads(payload)["choices"][0]["delta"]
-            except (json.JSONDecodeError, KeyError, IndexError):
-                continue
-            token = delta.get("content") or ""
-            if not token:
-                continue
-            content += token
-            if on_token:
-                on_token(token)
-    if not content.strip():
-        raise ValueError("LLM returned empty response")
-    return _clean_json(content)
+        arguments, content = _aggregate_tool_arguments(resp, on_token)
+    if arguments.strip():
+        return json.loads(arguments)
+    if content.strip():
+        return _clean_json(content)
+    raise ValueError("LLM returned no tool call and no content")
 
 
 def parse_question(
@@ -146,7 +197,7 @@ def parse_question(
     if os.environ.get(OPENROUTER_KEY_ENV):
         model = os.environ.get(OPENROUTER_MODEL_ENV, DEFAULT_OPENROUTER_MODEL)
         last: Exception | None = None
-        for attempt in range(2):
+        for attempt in range(3):
             try:
                 data = _parse_openrouter(
                     question, genres, model, on_token if attempt == 0 else None
@@ -154,7 +205,7 @@ def parse_question(
                 break
             except Exception as exc:
                 last = exc
-                if attempt == 0:
+                if attempt < 2:
                     continue
                 raise last
     else:

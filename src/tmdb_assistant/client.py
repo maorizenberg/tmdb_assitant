@@ -105,12 +105,24 @@ class TMDBClient:
         limit: int = 10,
         sort_by: str = "popularity.desc",
         min_vote_count: int | None = None,
+        year: int | None = None,
+        release_date_gte: str | None = None,
+        release_date_lte: str | None = None,
     ) -> list[dict]:
         params: dict = {"sort_by": sort_by, "page": 1}
         if genre_id:
             params["with_genres"] = genre_id
         if min_vote_count:
             params["vote_count.gte"] = min_vote_count
+        if year:
+            key = "first_air_date_year" if media_type == "tv" else "primary_release_year"
+            params[key] = year
+        if release_date_gte:
+            key = "first_air_date.gte" if media_type == "tv" else "primary_release_date.gte"
+            params[key] = release_date_gte
+        if release_date_lte:
+            key = "first_air_date.lte" if media_type == "tv" else "primary_release_date.lte"
+            params[key] = release_date_lte
         return self._items(f"discover/{media_type}", params)[:limit]
 
     def crew(self, media_type: str, item_id: int) -> list[dict]:

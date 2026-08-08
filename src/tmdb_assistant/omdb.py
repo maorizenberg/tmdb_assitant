@@ -41,6 +41,10 @@ def _fetch(imdb_id: str, media_type: str) -> tuple[str, str] | None:
         return None
     rating = data.get("imdbRating") or ""
     votes = data.get("imdbVotes") or ""
+    if rating == "N/A":
+        rating = ""
+    if votes == "N/A":
+        votes = ""
     if not rating and not votes:
         return None
     return rating, _format_votes(votes)

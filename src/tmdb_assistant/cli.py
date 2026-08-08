@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import sys
 from concurrent.futures import ThreadPoolExecutor
+from datetime import date
 from pathlib import Path
 
 import httpx
@@ -231,11 +232,32 @@ def handle(client: TMDBClient, intent) -> None:
             m,
             genre_id=client.genre_id_for(m, intent.genre) if intent.genre else None,
             sort_by="vote_average.desc",
-            min_vote_count=10000,
+            min_vote_count=None if intent.year else 10000,
+            year=intent.year,
         )
-        label = f"Best {m}s of all time"
-        if intent.genre:
+        if intent.year:
+            label = f"Best {m}s of {intent.year}"
+        elif intent.genre:
             label = f"Best {m}s: {intent.genre.capitalize()}"
+        else:
+            label = f"Best {m}s of all time"
+        print_list(client, items, label)
+        return
+
+    if action == "upcoming":
+        m = media if media != "multi" else "movie"
+        today = date.today().isoformat()
+        lte = f"{intent.year}-12-31" if intent.year else None
+        items = client.discover(
+            m,
+            genre_id=client.genre_id_for(m, intent.genre) if intent.genre else None,
+            sort_by="popularity.desc",
+            release_date_gte=today,
+            release_date_lte=lte,
+        )
+        label = f"Coming in {intent.year}" if intent.year else "Coming soon"
+        if intent.genre:
+            label += f": {intent.genre.capitalize()}"
         print_list(client, items, label)
         return
 

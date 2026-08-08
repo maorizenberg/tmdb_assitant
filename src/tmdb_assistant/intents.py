@@ -11,6 +11,7 @@ ACTION_KEYWORDS = {
     "recommend": ("recommend", "suggest", "suggestion"),
     "search": ("search", "find", "look up", "lookup"),
     "trending": ("trending", "hot right now", "what is hot"),
+    "upcoming": ("coming", "upcoming", "release soon", "releasing", "in theaters soon", "new releases"),
     "popular": ("popular", "most popular"),
     "best": ("best", "top rated", "greatest", "must watch", "top "),
     "release_date": ("released", "release date", "when did", "when was", "came out"),
@@ -39,6 +40,7 @@ class Intent:
     media_type: str = "multi"
     query: str = ""
     genre: str | None = None
+    year: int | None = None
     raw: str = ""
 
 
@@ -46,6 +48,11 @@ def _clean(text: str) -> str:
     text = text.strip().lower()
     text = re.sub(r"[?!.]+$", "", text).strip()
     return text
+
+
+def _year_in(text: str) -> int | None:
+    match = re.search(r"\b(20\d\d)\b", text)
+    return int(match.group(1)) if match else None
 
 
 def _media_type(text: str) -> str | None:
@@ -120,6 +127,8 @@ def parse(question: str, genres: dict[str, int] | None = None) -> Intent:
     if media_type:
         intent.media_type = media_type
 
+    intent.year = _year_in(text)
+
     for action, keywords in ACTION_KEYWORDS.items():
         if any(kw in text for kw in keywords):
             intent.action = action
@@ -136,13 +145,14 @@ def parse(question: str, genres: dict[str, int] | None = None) -> Intent:
                 genre = _genre_in(text, genres)
                 if genre:
                     intent.genre = genre
-                if rest:
+                    intent.query = ""
+                elif rest:
                     for w in RECOMMEND_LEADING_WORDS:
                         rest = re.sub(rf"^{re.escape(w)} ", "", rest)
                     rest = _strip_media_words(rest).strip()
                     if rest and any(w in rest for w in RECOMMEND_FALLBACK_WORDS):
                         rest = ""
-                intent.query = rest or ""
+                    intent.query = rest or ""
             elif action in ("popular", "best"):
                 genre = _genre_in(text, genres)
                 if genre:
