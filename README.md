@@ -17,6 +17,9 @@ export TMDB_API_KEY=your_key_here
 export OPENROUTER_API_KEY=sk-or-v1-...
 # default model is openai/gpt-oss-20b:free; override with:
 export OPENROUTER_MODEL=some/other-model
+
+# Optional: add an IMDb rating + votes column (OMDb API, free at omdbapi.com):
+export OMDB_API_KEY=your_key_here
 ```
 
 Questions are parsed by an LLM when `OPENROUTER_API_KEY` is set (free-tier
@@ -75,5 +78,6 @@ src/tmdb_assistant/
 ├── client.py    # thin TMDB v3 API wrapper (httpx)
 ├── intents.py   # keyword-based intent + genre/media parsing (fallback)
 ├── llm.py       # LLM-based intent parsing (OpenRouter free)
+├── omdb.py      # IMDb rating/votes enrichment via OMDb API
 └── cli.py       # REPL + result rendering (rich)
 ```

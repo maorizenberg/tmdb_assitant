@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import httpx
@@ -10,9 +11,9 @@ from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
 
+from tmdb_assistant import llm, omdb
 from tmdb_assistant.client import TMDBClient, TMDBError
 from tmdb_assistant.intents import parse
-from tmdb_assistant import llm
 
 console = Console()
 
@@ -72,29 +73,54 @@ def _overview(item: dict) -> str:
     return text[:240] + ("..." if len(text) > 240 else "")
 
 
+def _imdb_lookup(client: TMDBClient, item: dict) -> tuple[str, str] | None:
+    ttype = item.get("media_type")
+    if not ttype or ttype not in ("movie", "tv"):
+        ttype = "movie"
+
+    def resolve(t: str, i: int) -> str | None:
+        return client.external_ids(t, i).get("imdb_id")
+
+    return omdb.imdb_rating(item["id"], ttype, resolve)
+
+
 def print_list(client: TMDBClient, items: list[dict], label: str) -> None:
     LAST_LIST.update(items=list(items), label=label)
     if not items:
         console.print("[yellow]No results.[/yellow]")
         return
+    show_imdb = omdb.available()
+    imdb_lookup: dict[int, tuple[str, str] | None] = {}
+    if show_imdb:
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            futures = {pool.submit(_imdb_lookup, client, item): item["id"] for item in items}
+            for fut in futures:
+                imdb_lookup[futures[fut]] = fut.result()
     table = Table(title=label, show_lines=True)
     table.add_column("Rank", justify="right", style="cyan")
     table.add_column("Title", style="bold")
     table.add_column("Year")
-    table.add_column("Rating")
-    table.add_column("Votes")
+    table.add_column("TMDB")
+    if show_imdb:
+        table.add_column("IMDb", justify="center")
     table.add_column("Genre")
     for i, item in enumerate(items, 1):
         rating = item.get("vote_average") or 0
-        votes = item.get("vote_count") or 0
-        table.add_row(
+        row = [
             str(i),
             _title(item),
             _year(item),
-            f"{rating:.1f}/10",
-            f"{votes:,}",
+            f"{rating:.1f}",
             _genres_str(client, item),
-        )
+        ]
+        if show_imdb:
+            imdb = imdb_lookup.get(item["id"])
+            cell = "-"
+            if imdb:
+                rating_str, votes = imdb
+                cell = f"{rating_str} / {votes}" if rating_str else votes
+            row.insert(4, cell)
+        table.add_row(*row)
     console.print(table)
 
 

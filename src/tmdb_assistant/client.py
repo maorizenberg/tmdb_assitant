@@ -115,3 +115,6 @@ class TMDBClient:
 
     def crew(self, media_type: str, item_id: int) -> list[dict]:
         return self._get(f"{media_type}/{item_id}/credits").get("crew", [])
+
+    def external_ids(self, media_type: str, item_id: int) -> dict:
+        return self._get(f"{media_type}/{item_id}/external_ids")
