@@ -27,6 +27,8 @@ ACTION_KEYWORDS = {
     ),
 }
 
+ACTION_KEYS = tuple(ACTION_KEYWORDS.keys())
+
 RECOMMEND_FALLBACK_WORDS = ("something", "anything", "something good")
 RECOMMEND_LEADING_WORDS = ("me", "a", "an", "the", "to watch", "some")
 

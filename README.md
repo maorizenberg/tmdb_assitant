@@ -9,9 +9,21 @@ Built with Python + [uv](https://docs.astral.sh/uv/).
 ```bash
 uv sync
 
-# get a free API key at https://www.themoviedb.org/settings/api
+# TMDB API key (required): https://www.themoviedb.org/settings/api
 export TMDB_API_KEY=your_key_here
+
+# Optional: LLM-based question parsing (falls back to keyword parser if unset).
+# OpenRouter free models (no cost):
+export OPENROUTER_API_KEY=sk-or-v1-...
+# default model is openai/gpt-oss-20b:free; override with:
+export OPENROUTER_MODEL=some/other-model
+# Alternative Anthropic path:
+export ANTHROPIC_API_KEY=sk-ant-...
 ```
+
+Questions are parsed by an LLM when `OPENROUTER_API_KEY` or `ANTHROPIC_API_KEY`
+is set (free-tier OpenRouter by default). If no key is present — or the LLM call
+fails — the built-in keyword parser takes over, so the tool always works.
 
 ## Usage
 
@@ -63,6 +75,7 @@ quit
 ```
 src/tmdb_assistant/
 ├── client.py    # thin TMDB v3 API wrapper (httpx)
-├── intents.py   # natural-language intent + genre/media parsing
+├── intents.py   # keyword-based intent + genre/media parsing (fallback)
+├── llm.py       # LLM-based intent parsing (OpenRouter free / Anthropic)
 └── cli.py       # REPL + result rendering (rich)
 ```

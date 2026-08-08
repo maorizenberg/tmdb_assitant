@@ -11,6 +11,7 @@ from rich.table import Table
 
 from tmdb_assistant.client import TMDBClient, TMDBError
 from tmdb_assistant.intents import parse
+from tmdb_assistant import llm
 
 console = Console()
 
@@ -141,8 +142,25 @@ def handle(client: TMDBClient, intent) -> None:
             if not gid:
                 console.print(f"[yellow]Unknown {m} genre '{intent.genre}'.[/yellow]")
                 return
-            items = client.discover(m, genre_id=gid)
-            print_list(client, items, f"Top {m}s: {intent.genre.capitalize()}")
+            if not query:
+                items = client.discover(m, genre_id=gid)
+                print_list(client, items, f"Top {m}s: {intent.genre.capitalize()}")
+                return
+            target = _first(client, query, media)
+            if not target:
+                console.print(f"[yellow]No match for '{query}'.[/yellow]")
+                return
+            ttype = target.get("media_type", m)
+            recs = client.recommendations(ttype, target["id"])
+            sims = client.similar(ttype, target["id"])
+            seen = {r["id"] for r in recs}
+            merged = recs + [s for s in sims if s["id"] not in seen]
+            filtered = [r for r in merged if gid in (r.get("genre_ids") or [])]
+            console.print(
+                f"[cyan]'{_title(target)}' meets {intent.genre.capitalize()}[/cyan]"
+            )
+            print_list(client, filtered[:10], f"{intent.genre.capitalize()} picks like it")
+            return
         elif query:
             target = _first(client, query, media)
             if not target:
@@ -260,6 +278,23 @@ def handle(client: TMDBClient, intent) -> None:
     console.print(HELP_TEXT)
 
 
+def _handle_question(client: TMDBClient, question: str, all_genres: dict[str, int]) -> None:
+    intent = None
+    if llm.available():
+        try:
+            intent = llm.parse_question(question, all_genres)
+        except Exception as exc:
+            console.print(f"[dim]LLM parse failed ({exc}); falling back to keywords.[/dim]")
+    if intent is None:
+        intent = parse(question, all_genres)
+    try:
+        handle(client, intent)
+    except TMDBError as exc:
+        console.print(f"[red]{exc}[/red]")
+    except httpx.HTTPError as exc:
+        console.print(f"[red]Network error: {exc}[/red]")
+
+
 def main(argv: list[str] | None = None) -> int:
     args = argv or sys.argv[1:]
     load_dotenv(Path.cwd() / ".env")
@@ -277,7 +312,7 @@ def main(argv: list[str] | None = None) -> int:
 
         if args:
             question = " ".join(args)
-            handle(client, parse(question, all_genres))
+            _handle_question(client, question, all_genres)
             return 0
 
         console.print(Panel.fit("TMDB Assistant", subtitle="type 'help' for examples, 'quit' to exit"))
@@ -294,12 +329,7 @@ def main(argv: list[str] | None = None) -> int:
             if question.lower() in ("help", "h", "?"):
                 console.print(HELP_TEXT)
                 continue
-            try:
-                handle(client, parse(question, all_genres))
-            except TMDBError as exc:
-                console.print(f"[red]{exc}[/red]")
-            except httpx.HTTPError as exc:
-                console.print(f"[red]Network error: {exc}[/red]")
+            _handle_question(client, question, all_genres)
     return 0
 
 
