@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import importlib
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime
@@ -356,6 +357,30 @@ def handle(client: TMDBClient, intent) -> None:
 _llm_failures = 0
 _llm_disabled = False
 
+_PKG_DIR = Path(__file__).parent
+
+
+def _scan_mtimes() -> dict[str, float]:
+    return {str(p): p.stat().st_mtime for p in _PKG_DIR.glob("*.py")}
+
+
+def _maybe_reload(client: TMDBClient, baseline: dict[str, float]):
+    changed = [
+        p for p, m in _scan_mtimes().items()
+        if baseline.get(p) != m
+    ]
+    if not changed:
+        return client, baseline, False
+    for name in ("client", "intents", "omdb", "llm", "cli"):
+        importlib.reload(sys.modules[f"tmdb_assistant.{name}"])
+    cli_mod = sys.modules[__name__]
+    client.close()
+    new_client = cli_mod.TMDBClient()
+    console.print(
+        f"[dim]Reloaded {len(changed)} changed file(s); session caches reset.[/dim]"
+    )
+    return new_client, cli_mod._scan_mtimes(), True
+
 
 def _handle_question(client: TMDBClient, question: str, all_genres: dict[str, int]) -> None:
     global _llm_failures, _llm_disabled
@@ -415,7 +440,10 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         console.print(Panel.fit("TMDB Assistant", subtitle="type 'help' for examples, 'quit' to exit"))
+        baseline = _scan_mtimes()
         while True:
+            client, baseline, reloaded = _maybe_reload(client, baseline)
+            cli_mod = sys.modules[__name__]
             try:
                 question = console.input("[bold green]> [/bold green]").strip()
             except (EOFError, KeyboardInterrupt):
@@ -426,9 +454,9 @@ def main(argv: list[str] | None = None) -> int:
             if question.lower() in ("quit", "exit", "q"):
                 break
             if question.lower() in ("help", "h", "?"):
-                console.print(HELP_TEXT)
+                console.print(cli_mod.HELP_TEXT)
                 continue
-            _handle_question(client, question, all_genres)
+            cli_mod._handle_question(client, question, all_genres)
     return 0
 
 

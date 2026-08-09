@@ -40,6 +40,10 @@ Single question (no REPL):
 uv run tmdb-assistant "recommend me a thriller movie"
 ```
 
+Dev: the REPL self-reloads changed source between prompts (`Reloaded N file(s)`),
+so edit code in one terminal and it applies on your next question — no restart.
+For one-shot mode, wrap with `watchfiles` if you want auto-rerun.
+
 ### Example questions
 
 ```
