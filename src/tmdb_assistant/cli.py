@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import sys
 from concurrent.futures import ThreadPoolExecutor
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 
 import httpx
@@ -49,6 +49,12 @@ def _year(item: dict) -> str:
     return _date(item)[:4]
 
 
+def _month_year(item: dict) -> str:
+    raw = _date(item)
+    try:
+        return datetime.fromisoformat(raw).strftime("%b %Y")
+    except ValueError:
+        return raw[:7] or "?"
 def _genres_str(client: TMDBClient, item: dict) -> str:
     media_type = item.get("media_type", "movie")
     ids = item.get("genre_ids") or []
@@ -85,7 +91,12 @@ def _imdb_lookup(client: TMDBClient, item: dict) -> tuple[str, str] | None:
     return omdb.imdb_rating(item["id"], ttype, resolve)
 
 
-def print_list(client: TMDBClient, items: list[dict], label: str) -> None:
+def print_list(
+    client: TMDBClient,
+    items: list[dict],
+    label: str,
+    release_col: bool = False,
+) -> None:
     LAST_LIST.update(items=list(items), label=label)
     if not items:
         console.print("[yellow]No results.[/yellow]")
@@ -100,7 +111,10 @@ def print_list(client: TMDBClient, items: list[dict], label: str) -> None:
     table = Table(title=label, show_lines=True)
     table.add_column("Rank", justify="right", style="cyan")
     table.add_column("Title", style="bold")
-    table.add_column("Year")
+    if release_col:
+        table.add_column("Release")
+    else:
+        table.add_column("Year")
     table.add_column("TMDB")
     if show_imdb:
         table.add_column("IMDb", justify="center")
@@ -110,7 +124,7 @@ def print_list(client: TMDBClient, items: list[dict], label: str) -> None:
         row = [
             str(i),
             _title(item),
-            _year(item),
+            _month_year(item) if release_col else _year(item),
             f"{rating:.1f}",
             _genres_str(client, item),
         ]
@@ -248,17 +262,18 @@ def handle(client: TMDBClient, intent) -> None:
         m = media if media != "multi" else "movie"
         today = date.today().isoformat()
         lte = f"{intent.year}-12-31" if intent.year else None
+        sort_key = "first_air_date.asc" if m == "tv" else "primary_release_date.asc"
         items = client.discover(
             m,
             genre_id=client.genre_id_for(m, intent.genre) if intent.genre else None,
-            sort_by="popularity.desc",
+            sort_by=sort_key,
             release_date_gte=today,
             release_date_lte=lte,
         )
         label = f"Coming in {intent.year}" if intent.year else "Coming soon"
         if intent.genre:
             label += f": {intent.genre.capitalize()}"
-        print_list(client, items, label)
+        print_list(client, items, label, release_col=True)
         return
 
     if action == "trending":
