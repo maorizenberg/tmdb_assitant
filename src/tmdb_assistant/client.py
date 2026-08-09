@@ -25,6 +25,7 @@ class TMDBClient:
         )
         self._movie_genres: dict[int, str] = {}
         self._tv_genres: dict[int, str] = {}
+        self._runtime_cache: dict[tuple[str, int], int | None] = {}
 
     def close(self) -> None:
         self._client.close()
@@ -130,3 +131,10 @@ class TMDBClient:
 
     def external_ids(self, media_type: str, item_id: int) -> dict:
         return self._get(f"{media_type}/{item_id}/external_ids")
+
+    def runtime(self, media_type: str, item_id: int) -> int | None:
+        key = (media_type, item_id)
+        if key not in self._runtime_cache:
+            data = self._get(f"{media_type}/{item_id}")
+            self._runtime_cache[key] = data.get("runtime")
+        return self._runtime_cache[key]

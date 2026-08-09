@@ -11,7 +11,7 @@ ACTION_KEYWORDS = {
     "recommend": ("recommend", "suggest", "suggestion"),
     "search": ("search", "find", "look up", "lookup"),
     "trending": ("trending", "hot right now", "what is hot"),
-    "upcoming": ("coming", "upcoming", "release soon", "releasing", "in theaters soon", "new releases"),
+    "upcoming": ("coming", "upcoming", "expected", "anticipated", "most excited", "release soon", "releasing", "in theaters soon", "new releases"),
     "popular": ("popular", "most popular"),
     "best": ("best", "top rated", "greatest", "must watch", "top "),
     "release_date": ("released", "release date", "when did", "when was", "came out"),

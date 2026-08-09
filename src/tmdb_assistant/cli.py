@@ -98,11 +98,26 @@ def print_list(
     label: str,
     release_col: bool = False,
     trailer_views: dict[int, int | None] | None = None,
+    min_runtime: int | None = None,
 ) -> None:
     LAST_LIST.update(items=list(items), label=label)
     if not items:
         console.print("[yellow]No results.[/yellow]")
         return
+    if min_runtime:
+        with console.status("Filtering by runtime…"):
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                def run_of(item: dict) -> int | None:
+                    ttype = item.get("media_type")
+                    if ttype == "tv":
+                        return None
+                    return client.runtime("movie", item["id"])
+
+                runtimes = list(pool.map(run_of, items))
+        items = [it for it, r in zip(items, runtimes) if r is None or r >= min_runtime]
+        if not items:
+            console.print(f"[yellow]No {label.lower()} with runtime >= {min_runtime} min.[/yellow]")
+            return
     show_imdb = omdb.available()
     imdb_lookup: dict[int, tuple[str, str] | None] = {}
     if show_imdb:
@@ -255,7 +270,7 @@ def handle(client: TMDBClient, intent) -> None:
             m,
             genre_id=client.genre_id_for(m, intent.genre) if intent.genre else None,
             sort_by="vote_average.desc",
-            min_vote_count=None if intent.year else 10000,
+            min_vote_count=100 if intent.year else 10000,
             year=intent.year,
         )
         if intent.year:
@@ -264,7 +279,12 @@ def handle(client: TMDBClient, intent) -> None:
             label = f"Best {m}s: {intent.genre.capitalize()}"
         else:
             label = f"Best {m}s of all time"
-        print_list(client, items, label)
+        print_list(
+            client,
+            items,
+            label,
+            min_runtime=60 if m == "movie" else None,
+        )
         return
 
     if action == "upcoming":
@@ -272,14 +292,27 @@ def handle(client: TMDBClient, intent) -> None:
         today = date.today().isoformat()
         lte = f"{intent.year}-12-31" if intent.year else None
         anticipated = any(w in intent.raw.lower() for w in ("expected", "anticipated", "most excited"))
-        sort_key = "first_air_date.asc" if m == "tv" else "primary_release_date.asc"
         items = client.discover(
             m,
             genre_id=client.genre_id_for(m, intent.genre) if intent.genre else None,
-            sort_by=sort_key if not anticipated else "popularity.desc",
+            sort_by="popularity.desc",
+            limit=50,
             release_date_gte=today,
             release_date_lte=lte,
         )
+        if items:
+            with console.status("Filtering placeholder titles…"):
+                with ThreadPoolExecutor(max_workers=8) as pool:
+                    def has_imdb_id(item: dict) -> bool:
+                        try:
+                            return bool(client.external_ids(m, item["id"]).get("imdb_id"))
+                        except Exception:
+                            return False
+                    keep = list(pool.map(has_imdb_id, items))
+            dropped = keep.count(False)
+            items = [it for it, k in zip(items, keep) if k]
+            if dropped:
+                console.print(f"[dim]Filtered {dropped} placeholder title(s) (no IMDb id).[/dim]")
         if items:
             with console.status("Filtering placeholder titles…"):
                 with ThreadPoolExecutor(max_workers=8) as pool:
@@ -303,12 +336,25 @@ def handle(client: TMDBClient, intent) -> None:
             )
             items = [t[0] for t in ordered]
             trailer_views = {t[0]["id"]: t[2] for t in ordered}
+        else:
+            items = sorted(
+                items,
+                key=lambda it: it.get("release_date") or it.get("first_air_date") or "",
+            )
+        items = items[:10]
         label = f"Coming in {intent.year}" if intent.year else "Coming soon"
         if anticipated:
             label = f"Most expected in {intent.year}" if intent.year else "Most expected"
         if intent.genre:
             label += f": {intent.genre.capitalize()}"
-        print_list(client, items, label, release_col=True, trailer_views=trailer_views)
+        print_list(
+            client,
+            items,
+            label,
+            release_col=True,
+            trailer_views=trailer_views,
+            min_runtime=60 if m == "movie" else None,
+        )
         return
 
     if action == "trending":
@@ -324,9 +370,19 @@ def handle(client: TMDBClient, intent) -> None:
                 console.print(f"[yellow]Unknown {m} genre '{intent.genre}'.[/yellow]")
                 return
             items = client.discover(m, genre_id=gid)
-            print_list(client, items, f"Popular {m}s: {intent.genre.capitalize()}")
+            print_list(
+                client,
+                items,
+                f"Popular {m}s: {intent.genre.capitalize()}",
+                min_runtime=60 if m == "movie" else None,
+            )
             return
-        print_list(client, client.popular(m), f"Popular {m}s")
+        print_list(
+            client,
+            client.popular(m),
+            f"Popular {m}s",
+            min_runtime=60 if m == "movie" else None,
+        )
         return
 
     if action == "info":
