@@ -13,7 +13,7 @@ from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
 
-from tmdb_assistant import llm, omdb
+from tmdb_assistant import buzz, llm, omdb
 from tmdb_assistant.client import TMDBClient, TMDBError
 from tmdb_assistant.intents import parse
 
@@ -97,6 +97,7 @@ def print_list(
     items: list[dict],
     label: str,
     release_col: bool = False,
+    trailer_views: dict[int, int | None] | None = None,
 ) -> None:
     LAST_LIST.update(items=list(items), label=label)
     if not items:
@@ -110,6 +111,7 @@ def print_list(
                 futures = {pool.submit(_imdb_lookup, client, item): item["id"] for item in items}
                 for fut in futures:
                     imdb_lookup[futures[fut]] = fut.result()
+    show_trailer = trailer_views is not None
     table = Table(title=label, show_lines=True)
     table.add_column("Rank", justify="right", style="cyan")
     table.add_column("Title", style="bold")
@@ -120,6 +122,8 @@ def print_list(
     table.add_column("TMDB")
     if show_imdb:
         table.add_column("IMDb", justify="center")
+    if show_trailer:
+        table.add_column("Trailer views", justify="right")
     table.add_column("Genre")
     for i, item in enumerate(items, 1):
         rating = item.get("vote_average") or 0
@@ -137,6 +141,9 @@ def print_list(
                 rating_str, votes = imdb
                 cell = f"{rating_str} / {votes}" if rating_str else votes
             row.insert(4, cell)
+        if show_trailer:
+            v = trailer_views.get(item["id"])
+            row.insert(5, f"{v:,}" if v else "-")
         table.add_row(*row)
     console.print(table)
 
@@ -264,18 +271,31 @@ def handle(client: TMDBClient, intent) -> None:
         m = media if media != "multi" else "movie"
         today = date.today().isoformat()
         lte = f"{intent.year}-12-31" if intent.year else None
+        anticipated = any(w in intent.raw.lower() for w in ("expected", "anticipated", "most excited"))
         sort_key = "first_air_date.asc" if m == "tv" else "primary_release_date.asc"
         items = client.discover(
             m,
             genre_id=client.genre_id_for(m, intent.genre) if intent.genre else None,
-            sort_by=sort_key,
+            sort_by=sort_key if not anticipated else "popularity.desc",
             release_date_gte=today,
             release_date_lte=lte,
         )
+        trailer_views = None
+        if anticipated and items:
+            with console.status("Scoring anticipation…"):
+                scores, views = buzz.composite(items)
+            ordered = sorted(
+                zip(items, scores, views),
+                key=lambda t: (t[1], -t[0].get("popularity") or 0),
+            )
+            items = [t[0] for t in ordered]
+            trailer_views = {t[0]["id"]: t[2] for t in ordered}
         label = f"Coming in {intent.year}" if intent.year else "Coming soon"
+        if anticipated:
+            label = f"Most expected in {intent.year}" if intent.year else "Most expected"
         if intent.genre:
             label += f": {intent.genre.capitalize()}"
-        print_list(client, items, label, release_col=True)
+        print_list(client, items, label, release_col=True, trailer_views=trailer_views)
         return
 
     if action == "trending":

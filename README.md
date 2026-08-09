@@ -20,11 +20,19 @@ export OPENROUTER_MODEL=some/other-model
 
 # Optional: add an IMDb rating + votes column (OMDb API, free at omdbapi.com):
 export OMDB_API_KEY=your_key_here
+
+# Optional: "most expected" ranking via YouTube trailer views
+# (YouTube Data API v3, free key at console.cloud.google.com):
+export YOUTUBE_API_KEY=AIza...
 ```
 
 Questions are parsed by an LLM when `OPENROUTER_API_KEY` is set (free-tier
 OpenRouter by default). If no key is present — or the LLM call fails — the
 built-in keyword parser takes over, so the tool always works.
+
+"Most expected" (`what are the most expected movies in 2026`) ranks upcoming
+titles by a composite: 60% YouTube trailer views + 40% TMDB popularity
+(percentile-ranked, missing signals skipped).
 
 ## Usage
 
