@@ -15,7 +15,7 @@ export TMDB_API_KEY=your_key_here
 # Optional: LLM-based question parsing (falls back to keyword parser if unset).
 # Uses OpenRouter free models (no cost, no Anthropic):
 export OPENROUTER_API_KEY=sk-or-v1-...
-# default model is openai/gpt-oss-20b:free; override with:
+# default model is nvidia/nemotron-3-super-120b-a12b:free; override with:
 export OPENROUTER_MODEL=some/other-model
 
 # Optional: add an IMDb rating + votes column (OMDb API, free at omdbapi.com):

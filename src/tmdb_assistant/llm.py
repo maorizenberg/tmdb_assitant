@@ -12,9 +12,11 @@ from tmdb_assistant.intents import ACTION_KEYS, Intent
 OPENROUTER_BASE = "https://openrouter.ai/api/v1"
 OPENROUTER_KEY_ENV = "OPENROUTER_API_KEY"
 OPENROUTER_MODEL_ENV = "OPENROUTER_MODEL"
-DEFAULT_OPENROUTER_MODEL = "openai/gpt-oss-20b:free"
+DEFAULT_OPENROUTER_MODEL = "nvidia/nemotron-3-super-120b-a12b:free"
 
 _ACTION_VALUES = tuple(ACTION_KEYS)
+
+_INTENT_CACHE: dict[str, Intent] = {}
 
 TOOL_SCHEMA = {
     "type": "function",
@@ -105,35 +107,6 @@ def _to_intent(data: dict, question: str, genres: dict[str, int]) -> Intent:
     )
 
 
-def _aggregate_tool_arguments(
-    lines: httpx.Response,
-    on_token: Callable[[str], None] | None,
-) -> tuple[str, str]:
-    pieces: dict[int, str] = {}
-    content = ""
-    for line in lines.iter_lines():
-        if not line or not line.startswith("data: "):
-            continue
-        payload = line[6:]
-        if payload.strip() == "[DONE]":
-            break
-        try:
-            delta = json.loads(payload)["choices"][0]["delta"]
-        except (json.JSONDecodeError, KeyError, IndexError):
-            continue
-        text = delta.get("content")
-        if text:
-            content += text
-        for tool_call in delta.get("tool_calls") or []:
-            idx = tool_call.get("index", 0)
-            args = (tool_call.get("function") or {}).get("arguments") or ""
-            if args:
-                pieces[idx] = pieces.get(idx, "") + args
-                if on_token:
-                    on_token(args)
-    return pieces.get(0, ""), content
-
-
 def _clean_json(text: str) -> dict:
     text = text.strip()
     if text.startswith("```"):
@@ -167,22 +140,25 @@ def _parse_openrouter(
             },
         ],
         "temperature": 0,
-        "max_tokens": 1024,
-        "stream": True,
+        "max_tokens": 400,
+        "stream": False,
         "tools": [TOOL_SCHEMA],
         "tool_choice": "auto",
     }
-    with httpx.stream(
-        "POST",
+    resp = httpx.post(
         f"{OPENROUTER_BASE}/chat/completions",
         headers=headers,
         json=body,
         timeout=60.0,
-    ) as resp:
-        resp.raise_for_status()
-        arguments, content = _aggregate_tool_arguments(resp, on_token)
-    if arguments.strip():
-        return json.loads(arguments)
+    )
+    resp.raise_for_status()
+    message = resp.json()["choices"][0]["message"]
+    tool_calls = message.get("tool_calls") or []
+    if tool_calls:
+        arguments = tool_calls[0]["function"]["arguments"]
+        if arguments.strip():
+            return json.loads(arguments)
+    content = message.get("content") or ""
     if content.strip():
         return _clean_json(content)
     raise ValueError("LLM returned no tool call and no content")
@@ -192,8 +168,12 @@ def parse_question(
     question: str,
     genres: dict[str, int] | None = None,
     on_token: Callable[[str], None] | None = None,
+    on_status: Callable[[str], None] | None = None,
 ) -> Intent | None:
     genres = genres or {}
+    key = f"{question.strip().lower()}|{sorted(genres)}"
+    if key in _INTENT_CACHE:
+        return _INTENT_CACHE[key]
     if os.environ.get(OPENROUTER_KEY_ENV):
         model = os.environ.get(OPENROUTER_MODEL_ENV, DEFAULT_OPENROUTER_MODEL)
         last: Exception | None = None
@@ -206,8 +186,12 @@ def parse_question(
             except Exception as exc:
                 last = exc
                 if attempt < 2:
+                    if on_status:
+                        on_status(f"  retry {attempt + 2}/3…")
                     continue
                 raise last
     else:
         return None
-    return _to_intent(data, question, genres)
+    intent = _to_intent(data, question, genres)
+    _INTENT_CACHE[key] = intent
+    return intent

@@ -104,10 +104,11 @@ def print_list(
     show_imdb = omdb.available()
     imdb_lookup: dict[int, tuple[str, str] | None] = {}
     if show_imdb:
-        with ThreadPoolExecutor(max_workers=8) as pool:
-            futures = {pool.submit(_imdb_lookup, client, item): item["id"] for item in items}
-            for fut in futures:
-                imdb_lookup[futures[fut]] = fut.result()
+        with console.status("Fetching IMDb ratings…"):
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                futures = {pool.submit(_imdb_lookup, client, item): item["id"] for item in items}
+                for fut in futures:
+                    imdb_lookup[futures[fut]] = fut.result()
     table = Table(title=label, show_lines=True)
     table.add_column("Rank", justify="right", style="cyan")
     table.add_column("Title", style="bold")
@@ -352,32 +353,36 @@ def handle(client: TMDBClient, intent) -> None:
     console.print(HELP_TEXT)
 
 
+_llm_failures = 0
+_llm_disabled = False
+
+
 def _handle_question(client: TMDBClient, question: str, all_genres: dict[str, int]) -> None:
+    global _llm_failures, _llm_disabled
     intent = None
-    if llm.available():
-        try:
-            console.print("Parsing… ", end="")
-
-            def on_token(token: str) -> None:
-                console.print(escape(token), end="", soft_wrap=True)
-
-            intent = llm.parse_question(question, all_genres, on_token)
-            console.print()
-            if intent and intent.action != "unknown":
-                desc = escape(intent.query or intent.genre or "general")
+    if llm.available() and not _llm_disabled:
+        with console.status("Parsing question…"):
+            try:
+                intent = llm.parse_question(question, all_genres)
+                _llm_failures = 0
+            except Exception as exc:
+                _llm_failures += 1
+                msg = str(exc)
+                hint = ""
+                if "429" in msg or "rate" in msg.lower() or "quota" in msg.lower():
+                    hint = " Free-tier budget or rate limit likely hit."
+                if _llm_failures >= 2:
+                    _llm_disabled = True
+                    hint += " LLM disabled for this session; using keyword parser."
                 console.print(
-                    f"[bold cyan]→ {intent.action}[/bold cyan] "
-                    f"({intent.media_type}, '{desc}')"
+                    f"[bold yellow]Warning: LLM parsing failed ({escape(msg)}); "
+                    f"using basic keyword parser.{hint}[/bold yellow]"
                 )
-        except Exception as exc:
-            console.print()
-            msg = str(exc)
-            hint = ""
-            if "429" in msg or "rate" in msg.lower() or "quota" in msg.lower():
-                hint = " Free-tier budget or rate limit likely hit."
+        if intent and intent.action != "unknown":
+            desc = escape(intent.query or intent.genre or "general")
             console.print(
-                f"[bold yellow]Warning: LLM parsing failed ({escape(msg)}); "
-                f"using basic keyword parser.{hint}[/bold yellow]"
+                f"[bold cyan]→ {intent.action}[/bold cyan] "
+                f"({intent.media_type}, '{desc}')"
             )
     if intent is None:
         intent = parse(question, all_genres)
