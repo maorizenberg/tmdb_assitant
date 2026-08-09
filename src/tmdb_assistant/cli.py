@@ -280,6 +280,19 @@ def handle(client: TMDBClient, intent) -> None:
             release_date_gte=today,
             release_date_lte=lte,
         )
+        if items:
+            with console.status("Filtering placeholder titles…"):
+                with ThreadPoolExecutor(max_workers=8) as pool:
+                    def has_imdb_id(item: dict) -> bool:
+                        try:
+                            return bool(client.external_ids(m, item["id"]).get("imdb_id"))
+                        except Exception:
+                            return False
+                    keep = list(pool.map(has_imdb_id, items))
+            dropped = keep.count(False)
+            items = [it for it, k in zip(items, keep) if k]
+            if dropped:
+                console.print(f"[dim]Filtered {dropped} placeholder title(s) (no IMDb id).[/dim]")
         trailer_views = None
         if anticipated and items:
             with console.status("Scoring anticipation…"):
